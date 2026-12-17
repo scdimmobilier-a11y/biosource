@@ -1,4 +1,4 @@
-name: Unzip archives
+name: Unzip BioModelStudio-v2
 
 on:
   workflow_dispatch:
@@ -10,43 +10,30 @@ jobs:
   unzip:
     runs-on: ubuntu-latest
     steps:
+      # PAT obligatoire : l'archive contient .github/workflows/export-models.yml,
+      # et le GITHUB_TOKEN par défaut n'a pas le droit de pousser un workflow.
       - uses: actions/checkout@v4
         with:
-          # Pour que le push puisse toucher .github/workflows (voir note ci-dessous),
-          # remplace par : token: ${{ secrets.PAT }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.PAT }}
 
-      - name: Décompresser tous les .zip de la racine
+      - name: Vérifier que l'archive est présente
+        run: test -f BioModelStudio-v2.zip || { echo "::error::BioModelStudio-v2.zip introuvable à la racine"; exit 1; }
+
+      - name: Décompresser et aplatir
         run: |
-          shopt -s nullglob
-          zips=(*.zip)
-          if [ ${#zips[@]} -eq 0 ]; then
-            echo "Aucune archive .zip à la racine."
-            exit 0
-          fi
-          for z in "${zips[@]}"; do
-            echo "→ $z"
-            tmp=$(mktemp -d)
-            unzip -q -o "$z" -d "$tmp"
-            # Si l'archive contient un seul dossier racine, on l'aplatit
-            entries=("$tmp"/*)
-            if [ ${#entries[@]} -eq 1 ] && [ -d "${entries[0]}" ]; then
-              src="${entries[0]}"
-            else
-              src="$tmp"
-            fi
-            cp -a "$src"/. .
-            rm -rf "$tmp" "$z"
-          done
+          tmp=$(mktemp -d)
+          unzip -q BioModelStudio-v2.zip -d "$tmp"
+          # L'archive contient un dossier unique BioModelStudio/ : son contenu va à la racine
+          test -d "$tmp/BioModelStudio" || { echo "::error::Dossier BioModelStudio/ absent de l'archive"; exit 1; }
+          cp -a "$tmp/BioModelStudio"/. .
+          rm -rf "$tmp" BioModelStudio-v2.zip
+          echo "Contenu à la racine :"
+          ls -a
 
       - name: Commit et push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if git diff --cached --quiet; then
-            echo "Rien à committer."
-          else
-            git commit -m "Décompression des archives"
-            git push
-          fi
+          git commit -m "Décompression de BioModelStudio-v2.zip"
+          git push
