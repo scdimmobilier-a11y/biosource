@@ -1,0 +1,98 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Extraire l'archive à la racine
+        run: |
+          set -euo pipefail
+
+          # On retrouve l'archive sans dépendre de son nom exact.
+          ZIP="$(find . -maxdepth 1 -name '*.zip' -print -quit)"
+          if [ -z "$ZIP" ]; then
+            echo "::error::Aucune archive .zip trouvée à la racine du dépôt."
+            exit 1
+          fi
+          echo "Archive : $ZIP"
+
+          unzip -q "$ZIP" -d _extract
+
+          # L'archive contient un dossier parent (BioModelStudio/). On remonte son
+          # contenu d'un cran pour que settings.gradle.kts se retrouve à la racine,
+          # sans écraser .git ni .github.
+          SRC="_extract"
+          if [ "$(find _extract -maxdepth 1 -mindepth 1 | wc -l)" -eq 1 ] \
+             && [ -d "$(find _extract -maxdepth 1 -mindepth 1)" ]; then
+            SRC="$(find _extract -maxdepth 1 -mindepth 1)"
+          fi
+
+          shopt -s dotglob
+          for item in "$SRC"/*; do
+            name="$(basename "$item")"
+            case "$name" in
+              .git|.github) echo "ignoré : $name" ;;
+              *) cp -R "$item" ./ ;;
+            esac
+          done
+          rm -rf _extract
+
+          echo "--- racine après extraction ---"
+          ls -la
+          test -f settings.gradle.kts || { echo "::error::settings.gradle.kts absent après extraction."; exit 1; }
+
+      - name: Installer le JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Installer le SDK Android
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Préparer Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # L'archive ne contient pas de wrapper : on fixe la version ici.
+          # AGP 8.7.3 exige Gradle 8.9 ou plus.
+          gradle-version: '8.11.1'
+
+      - name: Générer le wrapper
+        run: gradle wrapper --gradle-version 8.11.1
+
+      - name: Construire l'APK de debug
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Lancer les tests unitaires
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Publier l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BioModelStudio-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Publier les rapports en cas d'échec
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapports-build
+          path: |
+            app/build/reports/**
+            app/build/outputs/logs/**
+          if-no-files-found: ignore
